@@ -1,0 +1,47 @@
+﻿source,target
+parameter-efficient fine-tuning,参数高效微调
+retrieval-augmented generation,检索增强生成
+natural language processing,自然语言处理
+low-rank decomposition,低秩分解
+knowledge distillation,知识蒸馏
+large language model,大语言模型
+trainable parameters,可训练参数
+multi-head attention,多头注意力
+low-rank adaptation,低秩适配
+attention mechanism,注意力机制
+positional encoding,位置编码
+in-context learning,上下文学习
+instruction tuning,指令微调
+prompt engineering,提示词工程
+zero-shot learning,零样本学习
+language modeling,语言建模
+adaptation matrix,适配矩阵
+frozen parameters,冻结参数
+few-shot learning,少样本学习
+rank deficiency,秩亏
+cross-attention,交叉注意力
+sequence length,序列长度
+intrinsic rank,内在秩
+self-attention,自注意力
+word embedding,词嵌入
+context window,上下文窗口
+autoregressive,自回归
+weight matrix,权重矩阵
+hallucination,幻觉
+pre-training,预训练
+tokenization,词元化
+pretraining,预训练
+fine-tuning,微调
+finetuning,微调
+embedding,嵌入
+alignment,对齐
+encoder,编码器
+decoder,解码器
+query,查询
+value,值
+token,词元
+PEFT,参数高效微调
+LoRA,低秩适配
+LLM,大语言模型
+key,键
+RAG,检索增强生成

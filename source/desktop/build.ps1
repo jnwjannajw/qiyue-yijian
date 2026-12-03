@@ -2,12 +2,12 @@ param(
     [string]$OutputRoot = '',
     [switch]$SkipZip,
     [switch]$Package,
-    [string]$ReleaseTag = '20261130'
+    [string]$ReleaseTag = '20261203'
 )
 $ErrorActionPreference = 'Stop'
 $project = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 if (-not $OutputRoot) { $OutputRoot = Join-Path $project 'dist' }
-$name = 'PDF2ZH-Desktop-1.9.11-win64-' + $ReleaseTag
+$name = 'QiyueYijian-1.0.0-win64-' + $ReleaseTag
 $destination = Join-Path $OutputRoot $name
 if ([IO.Path]::GetFullPath($destination).TrimEnd('\') -eq [IO.Path]::GetFullPath($project).TrimEnd('\')) { throw '输出目录必须与源码目录不同' }
 $isOriginal = Test-Path (Join-Path $project 'pdf2zh\build\runtime\python.exe')
@@ -34,7 +34,11 @@ if (-not (Test-Path (Join-Path $vendor 'lib\net462\Microsoft.Web.WebView2.Core.d
     Expand-Archive $sdkArchive -DestinationPath $vendor -Force
 }
 $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+if (Test-Path (Join-Path $destination 'data-migration.json')) { throw '输出目录含迁移计划，请使用新的发布目录' }
+if (Test-Path (Join-Path $destination 'data')) { throw '输出目录含用户数据，请使用新的发布目录' }
 New-Item -ItemType Directory -Force $destination | Out-Null
+# Distributed bundles use a relative path, never the builder's personal data directory.
+[IO.File]::WriteAllText((Join-Path $destination 'data-directory.txt'), "data")
 function Copy-Tree([string]$From, [string]$To) {
     & robocopy $From $To /E /NFL /NDL /NJH /NJS /NP /XD __pycache__ .git /XF '*.pyc' '*.pyo' | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "复制失败：$From" }
@@ -43,8 +47,12 @@ Copy-Tree $runtimeSource (Join-Path $destination 'runtime')
 Copy-Tree $dependencySource (Join-Path $destination 'site-packages')
 New-Item -ItemType Directory -Force (Join-Path $destination 'app\pdf2zh') | Out-Null
 Copy-Item (Join-Path $moduleSource '*.py') (Join-Path $destination 'app\pdf2zh') -Force
+Copy-Tree (Join-Path $moduleSource 'skins') (Join-Path $destination 'app\pdf2zh\skins')
+Copy-Tree (Join-Path $moduleSource 'skins') (Join-Path $destination 'site-packages\pdf2zh\skins')
 Copy-Item (Join-Path $moduleSource '*.py') (Join-Path $destination 'site-packages\pdf2zh') -Force
 Copy-Item (Join-Path $PSScriptRoot 'backend.py') $destination -Force
+$templateSource = Join-Path $project '术语表模板'
+if (Test-Path $templateSource) { Copy-Tree $templateSource (Join-Path $destination '术语表模板') }
 foreach ($kind in @('models','fonts','tiktoken')) {
     $assetSource = Join-Path $assetSourceRoot $kind
     if (Test-Path $assetSource) { Copy-Tree $assetSource (Join-Path $destination "assets\$kind") }
@@ -54,11 +62,11 @@ foreach ($dll in @('Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Win
     Copy-Item (Join-Path $vendor "lib\net462\$dll") $destination -Force
 }
 Copy-Item (Join-Path $vendor 'runtimes\win-x64\native\WebView2Loader.dll') $destination -Force
-$compileArgs = @('/nologo','/target:winexe','/platform:x64','/optimize+',('/out:' + (Join-Path $destination 'PDF2ZH.exe')), '/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll','/reference:System.Web.Extensions.dll',('/reference:' + (Join-Path $destination 'Microsoft.Web.WebView2.Core.dll')),('/reference:' + (Join-Path $destination 'Microsoft.Web.WebView2.WinForms.dll')), (Join-Path $PSScriptRoot 'Desktop.cs'))
+$compileArgs = @(('/win32icon:' + (Join-Path $moduleSource 'skins\app-icon.ico')), '/nologo','/target:winexe','/platform:x64','/optimize+',('/out:' + (Join-Path $destination '七月译笺.exe')), '/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll','/reference:System.Web.Extensions.dll',('/reference:' + (Join-Path $destination 'Microsoft.Web.WebView2.Core.dll')),('/reference:' + (Join-Path $destination 'Microsoft.Web.WebView2.WinForms.dll')), (Join-Path $PSScriptRoot 'Desktop.cs'), (Join-Path $PSScriptRoot 'PortableStorage.cs'))
 & $csc @compileArgs
 if ($LASTEXITCODE -ne 0) { throw '桌面程序编译失败' }
 New-Item -ItemType Directory -Force (Join-Path $destination 'source\desktop'),(Join-Path $destination 'licenses') | Out-Null
-foreach ($sourceFile in @('Desktop.cs','backend.py','build.ps1','make_zip.py','使用说明.txt')) {
+foreach ($sourceFile in @('Desktop.cs','PortableStorage.cs','backend.py','build.ps1','make_zip.py','使用说明.txt')) {
     Copy-Item (Join-Path $PSScriptRoot $sourceFile) (Join-Path $destination 'source\desktop') -Force
 }
 $sdkOutput = Join-Path $destination 'source\webview2-sdk'

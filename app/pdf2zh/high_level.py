@@ -258,6 +258,8 @@ def translate_stream(
     if not skip_subset_fonts:
         doc_zh.subset_fonts(fallback=True)
         doc_en.subset_fonts(fallback=True)
+    if callback:
+        callback(SimpleNamespace(n=.99, total=1, desc="正在生成译文与双语 PDF"))
     return (
         doc_zh.write(deflate=True, garbage=3, use_objstms=1),
         doc_en.write(deflate=True, garbage=3, use_objstms=1),

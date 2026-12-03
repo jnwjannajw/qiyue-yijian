@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import uuid
+from time import monotonic
 from functools import wraps
 from inspect import signature
 from threading import Lock
@@ -61,21 +62,35 @@ def managed_translation(function):
 
     @wraps(function)
     def run(*args, **kwargs):
-        state = call_signature.bind(*args, **kwargs).arguments.get("state", {})
+        arguments = call_signature.bind(*args, **kwargs).arguments
+        state = arguments.get("state", {})
         if not translation_lock.acquire(blocking=False):
             raise gr.Error("已有翻译任务正在运行，请先点击“停止”，再提交新任务。")
-        publish_status("preparing", "正在准备翻译 · 请勿重复提交")
+        from pdf2zh import task_history
+        started = monotonic()
+        identifier = None
         try:
+            identifier = task_history.start(arguments.get("file_input") if arguments.get("file_type")=="File" else None, arguments.get("service", ""), arguments.get("lang_from", ""), arguments.get("lang_to", ""))
+            state["history_id"]=identifier
+            selected=service_map.get(arguments.get("service"))
+            models={}
+            if selected:
+                models={key:value for key,value in zip(selected.envs,arguments.get('envs',())) if 'MODEL' in key and isinstance(value,str)}
+            task_history.save_parameters(identifier,arguments,models)
+            publish_status("preparing", "正在准备翻译 · 请勿重复提交")
             result = function(*args, **kwargs)
+            task_history.finish(identifier, "completed", documents=result[4], elapsed=monotonic()-started)
             publish_status("completed", "翻译已完成 · 可切换预览并分别导出", 1)
             return result
         except CancelledError:
+            task_history.finish(identifier, "cancelled", elapsed=monotonic()-started)
             publish_status("cancelled", "翻译已停止 · 可以重新开始")
             raise
         except Exception as exc:
             message = str(exc.message) if isinstance(exc, gr.Error) else service_error_message(exc)
             event = cancellation_event_map.get(state.get("session_id"))
             cancelled = event is not None and event.is_set()
+            task_history.finish(identifier, "cancelled" if cancelled else "failed", error=message, elapsed=monotonic()-started)
             publish_status("cancelled" if cancelled else "failed", message)
             raise
         finally:
@@ -254,6 +269,9 @@ def translate_file(
     use_babeldoc,
     recaptcha_response,
     state,
+    glossary_enabled=False,
+    glossary_text="",
+    scan_override=False,
     progress=gr.Progress(),
     *envs,
 ):
@@ -295,6 +313,7 @@ def translate_file(
 
     try:
         output = output_directory()
+        output = output / "tasks" / str(session_id)
         output.mkdir(parents=True, exist_ok=True)
         probe = output / f".pdf2zh-write-{uuid.uuid4().hex}"
         probe.touch()
@@ -315,6 +334,33 @@ def translate_file(
             output,
             5 * 1024 * 1024 if flag_demo else None,
         )
+
+    from pdf2zh.task_history import attach_source
+    attach_source(state.get('history_id'),file_path)
+    from pdf2zh.pdf_inspection import inspect_pdf, describe
+    try:
+        inspection=inspect_pdf(file_path)
+    except (OSError,ValueError,RuntimeError) as error:
+        raise gr.Error("无法读取 PDF，请检查文件完整性或是否加密。") from error
+    if (inspection['mostly_scanned'] or inspection['no_text']) and not scan_override:
+        raise gr.Error(describe(inspection)+" 如需继续，请勾选文字层检测下方的确认项。")
+    from pdf2zh.service_check import resolve_settings, validate_settings
+    try:
+        validate_settings(service_map[service], resolve_settings(service_map[service], envs))
+    except ValueError as error:
+        raise gr.Error(str(error)) from None
+    from pdf2zh.glossary import GlossaryTemplate, parse
+    effective_prompt=Template(prompt) if prompt else None
+    if glossary_enabled:
+        try:
+            terms=parse(glossary_text)
+            if not terms:
+                gr.Info('术语表为空，本次自动跳过术语表，继续正常翻译。')
+            else:
+                if not service_map[service].CustomPrompt: raise ValueError('当前服务不支持术语提示词，请关闭术语表或改用 DeepSeek 等支持提示词的服务。')
+                effective_prompt=GlossaryTemplate(prompt,glossary_text)
+        except ValueError as error:
+            raise gr.Error(str(error)) from None
 
     filename = os.path.splitext(os.path.basename(file_path))[0]
     file_raw = output / f"{filename}.pdf"
@@ -352,8 +398,10 @@ def translate_file(
         desc = getattr(t, "desc", "正在翻译，请稍候…")
         if desc == "":
             desc = "正在翻译，请稍候…"
-        progress(t.n / t.total, desc=desc)
-        publish_status("running", desc, t.n / t.total, force=False)
+        total = max(1, float(getattr(t, "total", 1) or 1))
+        value = min(.99, max(0, float(getattr(t, "n", 0) or 0) / total))
+        progress(value, desc=desc)
+        publish_status("running", desc, value, force=False, detail={"completed":round(float(getattr(t,"n",0) or 0),2), "total":total})
 
     try:
         count = float(threads)
@@ -374,7 +422,7 @@ def translate_file(
         "callback": progress_bar,
         "cancellation_event": cancellation_event_map[session_id],
         "envs": _envs,
-        "prompt": Template(prompt) if prompt else None,
+        "prompt": effective_prompt,
         "skip_subset_fonts": skip_subset_fonts,
         "ignore_cache": ignore_cache,
         "vfont": vfont,  # 添加自定义公式字体正则表达式
@@ -395,6 +443,7 @@ def translate_file(
     if not file_mono.exists() or not file_dual.exists():
         raise gr.Error("No output")
 
+    publish_status("running", "正在检查输出并准备预览…", .99, stage="检查结果")
     progress(1.0, desc="翻译完成，可以查看或下载译文")
     allow_generated_files(file_mono, file_dual)
 
@@ -436,11 +485,9 @@ def upload_preview(file):
             documents, gr.update(value="source"), gr.update(value=page), info)
 
 
-def turn_preview(documents, kind, page, zoom, offset):
-    return render_preview(documents, kind, int(page or 1) + offset, zoom)
-
-
 def restore_exports():
+    from pdf2zh.workbench import install_preview_routes
+    install_preview_routes(demo.app)
     # Keep already-generated documents available after a desktop preview restart.
     previous = load_results()
     if previous.get("mono") and previous.get("dual"):
@@ -517,6 +564,8 @@ def babeldoc_translate_file(**kwargs):
             break
     else:
         raise ValueError("Unsupported translation service")
+    if hasattr(kwargs["prompt"],"fingerprint"):
+        translator.add_cache_impact_parameters("glossary",kwargs["prompt"].fingerprint)
     import asyncio
     from babeldoc.main import create_progress_handler
 
@@ -525,7 +574,7 @@ def babeldoc_translate_file(**kwargs):
         yadt_config = YadtConfig(
             input_file=file,
             font=None,
-            pages=",".join((str(x) for x in getattr(kwargs, "raw_pages", []))),
+            pages=",".join(str(page+1) for page in (kwargs.get("pages") or [])),
             output_dir=kwargs["output"],
             doc_layout_model=BABELDOC_MODEL,
             translator=translator,
@@ -588,174 +637,12 @@ custom_blue = gr.themes.Color(
     c950="#020B33",
 )
 
-custom_css = """
-    :root {
-        color-scheme:light;
-        --app-bg:#f4f6fb; --app-surface:#ffffff; --app-surface2:#f4f6fa; --app-input:#f8fafc;
-        --app-title:#17243e; --app-text:#243450; --app-muted:#64748b; --app-subtle:#7a879b;
-        --app-border:#e3e8f1; --app-accent:#2563eb; --app-accent-soft:#edf3ff; --app-accent-hover:#dfeaff; --app-accent-border:#dbe7ff;
-        --app-success:#168868; --app-success-soft:#eef9f5; --app-success-border:#d4eee4;
-        --app-error:#b4533c; --app-error-soft:#fff3ef; --app-preview:#e9edf4; --app-primary:#2563eb;
-    }
-    :root[data-app-theme="dark"] {
-        color-scheme:dark !important;
-        --app-bg:#0c1321; --app-surface:#131e30; --app-surface2:#1a283d; --app-input:#172337;
-        --app-title:#edf3ff; --app-text:#dbe5f5; --app-muted:#a5b4cd; --app-subtle:#99aac3;
-        --app-border:#2b3950; --app-accent:#8bbaff; --app-accent-soft:#172f51; --app-accent-hover:#203d63; --app-accent-border:#2f5180;
-        --app-success:#7be5b9; --app-success-soft:#11382c; --app-success-border:#225940;
-        --app-error:#ffb29c; --app-error-soft:#3e2529; --app-preview:#080f1c; --app-primary:#2563eb;
-    }
-    :root[data-app-theme="dark"] .workspace-card { box-shadow:0 6px 24px #00000024; }
-    .brand-mark, :root #translate-action { background:var(--app-primary) !important; }
-    .pdf-page-stage img { background:#ffffff !important; }
-    #translate-action:disabled { opacity:.55; }
+from pdf2zh.skin_system import skin_css, skin_script, skin_picker
 
-    body { background: var(--app-bg) !important; }
-    .gradio-container {
-        width:100% !important; max-width: 1540px !important; margin: 0 auto !important;
-        padding: 24px 30px 20px !important; background: var(--app-bg) !important;
-        font-family: 'Microsoft YaHei UI', 'Segoe UI', sans-serif !important;
-    }
-    footer { display: none !important; }
-    .hero { display:flex; align-items:center; justify-content:space-between; gap:16px; margin:0 0 22px; }
-    .hero-brand { display:flex; align-items:center; gap:14px; }
-    .brand-mark { width:46px; height:46px; display:grid; place-items:center; background:var(--app-accent); border-radius:14px; box-shadow:0 6px 16px #2563eb22; }
-    .hero h1 { font-size:24px; line-height:1.4; letter-spacing:-.5px; color:var(--app-title); margin:0; font-weight:700; }
-    .hero p { font-size:12px; color:var(--app-subtle); margin:4px 0 0; }
-    .hero-badge { padding:7px 12px; background:var(--app-accent-soft); color:var(--app-accent); border:1px solid var(--app-accent-border); border-radius:20px; font-size:11px; white-space:nowrap; }
-    #workspace { display:grid !important; grid-template-columns:minmax(330px, 5fr) minmax(450px, 8fr); gap:22px !important; align-items:start !important; }
-    .workspace-card { background:var(--app-surface) !important; border:1px solid var(--app-border) !important; border-radius:18px !important; padding:22px !important; box-shadow:0 4px 20px #263d6305; gap:12px !important; }
-    .section-heading { display:flex; align-items:center; gap:9px; margin:0 0 3px; font-size:15px; font-weight:700; color:var(--app-text); }
-    .step-number { display:inline-grid; place-items:center; width:23px; height:23px; font-size:11px; color:var(--app-accent); background:var(--app-accent-soft); border-radius:7px; }
-    .section-divider { height:1px; background:var(--app-border); margin:6px 0; }
-    .card-caption { font-size:12px; color:var(--app-subtle); margin:0; line-height:1.7; }
-    .workspace-card .block { border-color:var(--app-border) !important; box-shadow:none !important; }
-    .workspace-card .form { border:0 !important; background:transparent !important; padding:0 !important; gap:10px !important; }
-    #settings-scroll { max-height:calc(100vh - 310px); overflow-y:auto; overflow-x:hidden; scrollbar-width:thin; padding-right:6px; gap:10px !important; min-width:0 !important; }
-    #settings-scroll > * { flex-shrink:0 !important; }
-    .workspace-card label > span, .workspace-card .block-label { color:var(--app-muted) !important; font-size:12px !important; }
-    .workspace-card input, .workspace-card textarea { font-size:13px !important; }
-    .input-file { border:1.5px dashed var(--app-accent-border) !important; border-radius:12px !important; background:var(--app-input) !important; min-height:125px !important; }
-    .input-file .wrap { min-height:100px !important; }
-    .input-file:hover { border-color:var(--app-accent) !important; background:var(--app-accent-soft) !important; }
-    #source-type { border:0 !important; background:transparent !important; padding:0 !important; }
-    #source-type .wrap { gap:8px !important; }
-    #page-selection { border:0 !important; background:transparent !important; }
-    #page-selection label { border-radius:7px !important; font-size:12px !important; }
-    #advanced-tools { display:grid !important; grid-template-columns:minmax(0,1fr) auto; grid-template-rows:auto auto; gap:0 !important; background:var(--app-input) !important; border:1px solid var(--app-border) !important; border-radius:10px !important; }
-    #advanced-settings { display:contents !important; }
-    #advanced-settings > button { grid-column:1; grid-row:1; display:flex; align-items:center; min-height:44px; margin:0 !important; padding:8px 12px !important; }
-    #advanced-settings > div { grid-column:1 / -1; grid-row:2; min-width:0; padding:0 12px 12px; }
-    #usage-guide-trigger { grid-column:2; grid-row:1; align-self:center; justify-self:end; width:auto !important; min-width:0 !important; min-height:0 !important; padding:0 !important; margin:0 12px 0 0 !important; border:0 !important; background:transparent !important; }
-    #usage-guide-trigger > div { padding:0 !important; }
-    #usage-guide-trigger button { background:var(--app-accent-soft); color:var(--app-accent); border:1px solid var(--app-accent-border); border-radius:6px; font-size:12px; padding:4px 9px; cursor:pointer; }
-    #usage-guide-trigger button:hover { background:var(--app-accent-hover); }
-    #usage-guide-layer { height:0 !important; min-height:0 !important; padding:0 !important; margin:0 !important; border:0 !important; overflow:visible !important; }
-    #usage-guide-dialog { position:fixed; inset:0; margin:auto; width:min(720px, calc(100vw - 36px)); max-height:84vh; border:1px solid var(--app-border); border-radius:18px; padding:0; background:var(--app-surface); color:var(--app-text); box-shadow:0 24px 80px #12284d33; }
-    #usage-guide-dialog::backdrop { background:#17243e66; backdrop-filter:blur(3px); }
-    .usage-guide-header { display:flex; align-items:center; justify-content:space-between; padding:18px 24px; border-bottom:1px solid var(--app-border); }
-    .usage-guide-header h2 { margin:0; font-size:20px; font-weight:700; color:var(--app-title); }
-    .usage-guide-header button { padding:6px 12px; border-radius:7px; background:var(--app-surface2); color:var(--app-muted); cursor:pointer; font-size:12px; }
-    .usage-guide-body { max-height:calc(84vh - 76px); overflow-y:auto; padding:20px 26px 26px; font-size:13px; line-height:1.85; }
-    .usage-guide-body h3 { font-size:15px; font-weight:700; color:var(--app-text); margin:20px 0 8px; }
-    .usage-guide-body h3:first-child { margin-top:0; }
-    .usage-guide-body p { margin:0 0 9px; }
-    .usage-guide-body ol, .usage-guide-body ul { padding-left:22px; margin:0 0 12px; list-style:revert; }
-    .usage-guide-body li { margin-bottom:6px; }
-    .usage-guide-body dt { font-weight:600; color:var(--app-text); margin-top:10px; }
-    .usage-guide-body dd { margin:2px 0 8px; color:var(--app-muted); }
-    .usage-guide-tip { border:1px solid var(--app-accent-border); background:var(--app-accent-soft); border-radius:9px; padding:10px 13px; color:var(--app-accent); }
-    .pdf-page-stage { height:100%; width:100%; overflow:auto; background:var(--app-preview); padding:12px; box-sizing:border-box; }
-    .pdf-page-stage img { display:block; margin:0 auto; background:var(--app-surface); box-shadow:0 2px 12px #263d6320; }
-    .preview-empty { height:100%; min-height:160px; display:flex; flex-direction:column; align-items:center; justify-content:center; color:var(--app-subtle); background:var(--app-surface2); font-size:12px; }
-    .preview-empty span { border:1px solid var(--app-border); border-radius:8px; padding:12px; margin-bottom:10px; font-weight:600; }
-    #preview-toolbar { align-items:center; gap:10px !important; flex-shrink:0; }
-    #preview-fullscreen { min-width:95px !important; padding:0 !important; border:0 !important; background:transparent !important; }
-    #preview-fullscreen button { border:1px solid var(--app-border); border-radius:7px; background:var(--app-input); color:var(--app-muted); padding:7px 10px; font-size:12px; cursor:pointer; }
-    #preview-controls { align-items:center; gap:8px !important; flex-shrink:0; }
-    #preview-controls button { height:32px !important; min-height:32px !important; }
-    #preview-controls p { font-size:11px; color:var(--app-subtle); white-space:nowrap; }
-    #document-preview { min-height:160px !important; padding:0 !important; flex:1 1 0 !important; }
-    #document-preview > div, #document-preview .html-container { height:100%; padding:0 !important; }
-    #export-panel { gap:8px !important; flex:0 0 auto !important; height:auto !important; flex-wrap:nowrap !important; }
-    #preview-card { flex-wrap:nowrap !important; }
-    .workspace-card .html-container { padding:0 !important; }
-    #preview-controls .block { padding:0 !important; }
-    #export-details { padding:0 !important; background:transparent !important; border:0 !important; }
-    .export-result-heading { color:var(--app-text); font-size:14px; font-weight:700; margin:0 0 6px; }
-    .result-meta-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; }
-    .result-meta { min-width:0; border-bottom:1px solid var(--app-border); padding-bottom:6px; }
-    .result-meta strong { font-size:11px; color:var(--app-muted); }
-    .result-name { font-size:11px; color:var(--app-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    .result-meta small { font-size:10px; color:var(--app-subtle); }
-    .result-links { display:flex; gap:10px; margin-top:3px; }
-    .result-links button { font-size:10px; color:var(--app-accent); background:none; border:0; padding:0; cursor:pointer; }
-    #task-status-chip { padding:8px 10px; border-radius:8px; font-size:11px; color:var(--app-muted); background:var(--app-surface2); }
-    #task-status-chip[data-state="running"], #task-status-chip[data-state="preparing"] { color:var(--app-accent); background:var(--app-accent-soft); }
-    #task-status-chip[data-state="failed"] { color:var(--app-error); background:var(--app-error-soft); }
-    #task-status-chip[data-state="completed"] { color:var(--app-success); background:var(--app-success-soft); }
-    #preview-card.preview-expanded { position:fixed !important; inset:12px; z-index:1000; height:calc(100vh - 24px) !important; border-radius:14px; }
-    #preview-card.preview-expanded #export-panel { display:none !important; }
-    @media(min-width:1001px) and (min-height:700px) {
-        body { overflow:hidden !important; }
-        .gradio-container { padding:14px 22px 8px !important; height:100vh; overflow:hidden !important; }
-        .hero { margin-bottom:8px; }
-        .hero h1 { font-size:22px; }
-        #workspace { height:calc(100vh - 106px); min-height:0; }
-        #workspace > .workspace-card { height:100%; min-height:0 !important; padding:16px !important; gap:8px !important; }
-        #settings-scroll { flex:1 1 0 !important; max-height:none !important; min-height:0; }
-        #preview-card { position:relative !important; top:0 !important; min-height:0 !important; }
-        #preview-toolbar .wrap { gap:6px; }
-        #export-directories { padding:0 !important; background:transparent !important; }
-        .export-destination { padding:8px 10px; }
-        .export-destination label { margin-bottom:5px; font-size:11px; }
-        #export-actions button, #export-actions a { min-height:36px !important; }
-    }
-    @media(max-width:1000px) { #document-preview { height:440px !important; flex:none !important; } }
-    @media(max-height:699px) {
-        body { overflow:auto !important; }
-        .gradio-container { height:auto !important; overflow:visible !important; }
-        #workspace { height:auto; }
-        #settings-scroll { max-height:none; overflow:visible; }
-        #preview-card { position:static !important; height:auto !important; min-height:0 !important; }
-        #document-preview { height:440px !important; flex:none !important; }
-    }
-    #actions { gap:10px !important; margin-top:6px; padding-top:12px; border-top:1px solid var(--app-border); }
-    #translate-action { min-height:44px !important; border:0 !important; border-radius:10px !important; background:var(--app-primary) !important; color:white !important; font-size:14px !important; font-weight:600 !important; box-shadow:0 4px 10px #2563eb20 !important; }
-    #translate-action:hover { background:#1d4ed8 !important; }
-    #cancel-action { min-height:44px !important; border-radius:10px !important; background:var(--app-surface2) !important; border:1px solid var(--app-border) !important; color:var(--app-muted) !important; }
-    #preview-card { position:sticky; top:20px; align-self:flex-start; min-height:calc(100vh - 158px); }
-    #document-preview { border:1px solid var(--app-border) !important; border-radius:12px !important; overflow:hidden; background:var(--app-input) !important; }
-    #document-preview .pdf-canvas { background:var(--app-preview) !important; }
-    #export-actions { gap:12px !important; }
-    #export-actions button, #export-actions a { min-height:46px; border-radius:10px !important; font-size:13px !important; font-weight:600 !important; }
-    #export-mono { background:var(--app-accent-soft) !important; color:var(--app-accent) !important; border:1px solid var(--app-accent-border) !important; }
-    #export-dual { background:var(--app-success-soft) !important; color:var(--app-success) !important; border:1px solid var(--app-success-border) !important; }
-    .export-destinations { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:12px; }
-    .export-destination { min-width:0; border:1px solid var(--app-border); background:var(--app-input); border-radius:11px; padding:13px; }
-    .export-destination label { display:block; font-size:12px; font-weight:600; color:var(--app-muted); margin-bottom:8px; }
-    .export-path-row { display:flex; align-items:center; gap:8px; }
-    .export-path-row input { min-width:0; flex:1; border:0; background:transparent; color:var(--app-muted); font-size:12px; text-overflow:ellipsis; padding:0; outline:none; }
-    .export-path-row button { flex-shrink:0; border:1px solid var(--app-border); border-radius:7px; padding:6px 9px; font-size:11px; background:var(--app-surface); color:var(--app-accent); cursor:pointer; }
-    .export-path-row button:hover { background:var(--app-accent-soft); }
-    @media(max-width:700px) { .export-destinations { grid-template-columns:1fr; } }
-    .pdf-canvas canvas { max-width:100%; }
-    .secondary-text { color:var(--app-subtle) !important; font-size:11px !important; line-height:1.7 !important; }
-    .secondary-text a { color:var(--app-subtle) !important; text-decoration:none !important; }
-    .progress-bar-wrap, .progress-bar { border-radius:8px !important; }
-    .env-warning { color:#b76a15 !important; }
-    .env-success { color:var(--app-success) !important; }
-    @media(max-width:1000px) {
-        .gradio-container { padding:18px !important; }
-        .workspace-card { padding:18px !important; }
-        #workspace { gap:16px !important; grid-template-columns:minmax(0, 1fr); }
-        #preview-card { position:static; }
-        #settings-scroll { max-height:none; overflow:visible; }
-        .hero-badge { display:none; }
-    }
-"""
+custom_css = skin_css()
 
 desktop_export_js = r"""() => {
+    /*SKIN_SYSTEM*/
     const applyTheme = value => {
         const theme = value === 'dark' ? 'dark' : 'light';
         document.documentElement.dataset.appTheme = theme;
@@ -767,18 +654,16 @@ desktop_export_js = r"""() => {
     let savedTheme = window.__pdf2zhInitialTheme;
     if (!savedTheme) { try { savedTheme = localStorage.getItem('pdf2zh-theme'); } catch (_) {} }
     applyTheme(savedTheme || 'light');
-    if (!window.__pdf2zhFitWorkbench) {
-        const fit = () => {
-            const panel = document.getElementById('workspace');
-            if (!panel) return;
-            const height = innerWidth > 1000 && innerHeight >= 700 ? Math.max(0, innerHeight - panel.getBoundingClientRect().top - 12) + 'px' : '';
-            if (panel.style.height !== height) panel.style.height = height;
-        };
-        window.__pdf2zhFitWorkbench = fit;
-        window.addEventListener('resize', fit);
-        new ResizeObserver(fit).observe(document.documentElement);
-        setTimeout(fit, 0); setTimeout(fit, 400);
-    }
+    document.documentElement.dataset.workbenchLayout='scroll';
+    const workspace=document.getElementById('workspace');
+    if(workspace)workspace.style.removeProperty('height');
+    window.__pdf2zhZoomPreview = z => {
+        const stage = document.querySelector('#document-preview .pdf-page-stage');
+        if (!stage) return;
+        const ratio = stage.scrollTop / Math.max(1, stage.scrollHeight);
+        stage.style.setProperty('--pdf-zoom', Math.max(50, Math.min(200, z)) + '%');
+        stage.scrollTop = ratio * stage.scrollHeight;
+    };
     if (!window.__pdf2zhPreviewTools) {
         window.__pdf2zhPreviewTools = true;
         document.addEventListener('click', event => {
@@ -796,6 +681,7 @@ desktop_export_js = r"""() => {
             if (button) button.textContent = '放大预览 ⛶';
         });
     }
+    /*READER_SYSTEM*/
     if (!window.__pdf2zhUsageGuide) {
         window.__pdf2zhUsageGuide = true;
         document.addEventListener('click', event => {
@@ -819,19 +705,36 @@ desktop_export_js = r"""() => {
     }
     window.__pdf2zhExportBridge = true;
     let paths = {};
+    let receivedAt = performance.now();
+    setInterval(()=>renderStatus(),1000);
     let task = {state:'ready',message:'已就绪 · 可以开始翻译'};
     const renderStatus = () => {
         const busy = ['preparing','running','stopping'].includes(task.state);
         const start = document.getElementById('translate-action');
         const stop = document.getElementById('cancel-action');
         const chip = document.getElementById('task-status-chip');
-        if (start) { const b = start.matches('button') ? start : start.querySelector('button'); if(b) b.disabled = busy; }
-        if (stop) { const b = stop.matches('button') ? stop : stop.querySelector('button'); if(b) b.disabled = !busy; }
+        if (start) { const b = start.matches('button') ? start : start.querySelector('button'); if(b && b.disabled!==busy) b.disabled = busy; }
+        if (stop) { const b = stop.matches('button') ? stop : stop.querySelector('button'); if(b && b.disabled===busy) b.disabled = !busy; }
         if (chip) {
-            if (chip.textContent !== task.message) chip.textContent = task.message;
+            if (!chip.querySelector('[data-task-message]')) chip.innerHTML='<span data-task-message></span><span data-task-clock></span><progress max="1" value="0" aria-label="翻译进度"></progress>';
+            const text = chip.querySelector('[data-task-message]');
+            const message = (task.stage ? task.stage + ' · ' : '') + task.message;
+            if(text.textContent!==message)text.textContent=message;
+            const delta = busy ? (performance.now()-receivedAt)/1000 : 0;
+            const elapsed = Math.floor((task.elapsed||0)+delta), idle = Math.floor((task.idle||0)+delta);
+            const clock=chip.querySelector('[data-task-clock]');
+            const clockText=task.state==='ready' ? '' : '已用时 '+Math.floor(elapsed/60)+'分'+elapsed%60+'秒'+(busy && idle>=15 ? ' · 等待结果，距上次进展 '+idle+' 秒' : '');
+            if(clock.textContent!==clockText)clock.textContent=clockText;
+            const bar=chip.querySelector('progress');bar.value=task.progress||0;bar.hidden=!busy && task.state!=='completed';
             if (chip.dataset.state !== task.state) chip.dataset.state = task.state;
         }
     };
+    let statusPolling=false;
+    setInterval(async()=>{
+        if(statusPolling)return;
+        statusPolling=true;
+        try { const response=await fetch('/pdf2zh-status',{cache:'no-store'});if(response.ok){task=await response.json();receivedAt=performance.now();renderStatus();} } catch(_) {} finally {statusPolling=false;}
+    },1500);
     const renderPaths = () => {
         for (const kind of ['mono','dual']) {
             const field = document.getElementById('export-path-' + kind);
@@ -841,11 +744,11 @@ desktop_export_js = r"""() => {
                 if (field.title !== value) field.title = value;
             }
         }
-        renderStatus();
     };
     host.addEventListener('message', event => {
         if (event.data && event.data.action === 'runtime_status') {
             task = event.data;
+            receivedAt=performance.now();
             renderStatus();
         }
         if (event.data && event.data.action === 'export_directories') {
@@ -865,7 +768,14 @@ desktop_export_js = r"""() => {
         event.preventDefault();
         host.postMessage({action:'choose_export_directory',kind:button.dataset.exportDirectory});
     });
-    new MutationObserver(renderPaths).observe(document.body,{childList:true,subtree:true});
+    // Observe only mounting of the static directory fields; never feed status mutations back into status rendering.
+    const directoryObserver=new MutationObserver(()=>{
+        if(document.getElementById('export-path-mono') && document.getElementById('export-path-dual')) {
+            renderPaths();directoryObserver.disconnect();
+        }
+    });
+    if(document.getElementById('export-path-mono') && document.getElementById('export-path-dual'))renderPaths();
+    else directoryObserver.observe(document.body,{childList:true,subtree:true});
     host.postMessage({action:'get_export_directories'});
 }"""
 
@@ -924,7 +834,7 @@ tech_details_string = f"""
 
 # The following code creates the GUI
 with gr.Blocks(
-    title="PDF2ZH · 论文翻译工作台",
+    title="七月译笺 · AI 论文翻译",
     fill_width=True,
     theme=gr.themes.Default(
         primary_hue=custom_blue, spacing_size="sm", radius_size="lg",
@@ -945,14 +855,15 @@ with gr.Blocks(
 
     ),
     css=custom_css,
-    js=desktop_export_js,
-    head=demo_recaptcha if flag_demo else "",
+    js=desktop_export_js.replace("/*SKIN_SYSTEM*/", skin_script()).replace("/*READER_SYSTEM*/", (Path(__file__).parent / "skins" / "reader.js").read_text(encoding="utf-8")),
+    head='<meta name="application-signature" content="七月AI工具"><meta name="application-signature-id" content="1676028cd3cdda9dba1853931ba6c155c4e4a3cd5f6de589365da1b9b5d5c296">' + (demo_recaptcha if flag_demo else ""),
 ) as demo:
-    gr.HTML('''<div class="hero"><div class="hero-brand">
-      <div class="brand-mark"><svg width="27" height="27" viewBox="0 0 28 28" fill="none" aria-hidden="true"><path d="M7 3h10l5 5v17H7V3Z" stroke="white" stroke-width="1.8" stroke-linejoin="round"/><path d="M16 3v6h6M10 14h9M10 18h7" stroke="white" stroke-width="1.8" stroke-linecap="round"/></svg></div>
-      <div><h1>论文翻译工作台</h1><p>读懂每一篇好论文，保留原文的公式与排版。</p></div></div>
-      <span class="hero-badge">PDF2ZH &nbsp; / &nbsp; DESKTOP</span></div>''')
+    gr.HTML('''<div class="hero" data-application-signature="七月AI工具"><div class="hero-brand">
+      <div class="brand-mark"><img class="app-brand-icon" alt="七月译笺" src="data:image/png;base64,APP_ICON_DATA"></div>
+      <div><h1>七月译笺</h1><p>读懂每一篇好论文，保留原文的公式与排版。</p></div></div>
+      <span class="hero-badge">PDF2ZH &nbsp; / &nbsp; DESKTOP</span></div>'''.replace('APP_ICON_DATA', __import__('base64').b64encode((Path(__file__).parent/'skins'/'app-icon.png').read_bytes()).decode('ascii')))
 
+    gr.HTML(skin_picker(), elem_id="skin-picker")
     gr.HTML(usage_guide_html, elem_id="usage-guide-layer")
     with gr.Row(elem_id="workspace"):
         with gr.Column(scale=5, min_width=330, elem_classes=["workspace-card"]):
@@ -979,7 +890,7 @@ with gr.Blocks(
                 service = gr.Dropdown(
                     label="翻译服务",
                     choices=enabled_services,
-                    value=enabled_services[0],
+                    value="DeepSeek" if "DeepSeek" in enabled_services else enabled_services[0],
                 )
                 envs = []
                 for i in range(3):
@@ -989,6 +900,18 @@ with gr.Blocks(
                             interactive=True,
                         )
                     )
+                with gr.Accordion("术语表", open=False):
+                    glossary_enabled=gr.Checkbox(label="启用术语表（用于支持提示词的服务）",value=False)
+                    glossary_profile=gr.Dropdown(label="已保存术语表",choices=[],interactive=True)
+                    glossary_name=gr.Textbox(label="术语表名称",placeholder="例如：机器学习")
+                    glossary_text=gr.Textbox(label="术语内容：每行 原文=译文",lines=5,placeholder="attention mechanism=注意力机制\nlarge language model=大语言模型")
+                    glossary_import=gr.File(label="导入 UTF-8 CSV / TXT",file_types=['.csv','.txt'],type='filepath')
+                    glossary_save=gr.Button("保存术语表",size="sm")
+                    glossary_info=gr.Markdown("术语通过提示词约束译法，建议核对结果；未启用时不影响翻译。")
+                scan_info=gr.Markdown("上传 PDF 后自动检查文字层；不执行 OCR。")
+                scan_override=gr.Checkbox(label="已了解文字层检测提示，仍继续处理",value=False)
+                connection_test = gr.Button("测试连接", size="sm")
+                connection_status = gr.Markdown("仅检查连接与模型列表，不上传论文、不发起翻译请求。")
                 with gr.Row():
                     lang_from = gr.Dropdown(
                         label="原文语言",
@@ -1038,6 +961,15 @@ with gr.Blocks(
                         envs.append(prompt)
 
                     gr.HTML('<button type="button" data-open-usage-guide>使用指南</button>', elem_id="usage-guide-trigger")
+
+                with gr.Accordion("任务历史", open=False):
+                    history_list = gr.Dropdown(choices=[], label="最近任务", interactive=True)
+                    history_info = gr.Markdown("完成和失败的任务均会记录；移除记录不会删除论文文件。")
+                    with gr.Row():
+                        history_refresh = gr.Button("刷新历史", size="sm")
+                        history_open = gr.Button("打开结果", size="sm")
+                        history_remove = gr.Button("移除记录", size="sm")
+                    history_restore = gr.Button("恢复参数（不自动开始翻译）",size="sm")
 
                 def on_select_service(service, evt: gr.EventData):
                     translator = service_map[service]
@@ -1097,14 +1029,13 @@ with gr.Blocks(
                 translate_btn = gr.Button("开始翻译  →", variant="primary", scale=3, elem_id="translate-action")
                 cancellation_btn = gr.Button("停止", variant="secondary", scale=1, min_width=60, interactive=False, elem_id="cancel-action")
             gr.HTML('<p class="card-caption">翻译结果会保留在应用中，完成后可在右侧分别导出。</p>')
-            with gr.Accordion("关于与开源信息", open=False):
-                tech_details_tog = gr.Markdown(tech_details_string, elem_classes=["secondary-text"])
             page_range.select(on_select_page, page_range, page_input)
             service.select(
                 on_select_service,
                 service,
                 envs,
             )
+            demo.load(on_select_service, inputs=service, outputs=envs, queue=False, api_name=False)
             vfont.change(on_vfont_change, inputs=vfont, outputs=None)
             file_type.select(
                 on_select_filetype,
@@ -1134,10 +1065,9 @@ with gr.Blocks(
                 preview_kind = gr.Radio(choices=[("原文", "source"), ("译文", "mono"), ("双语", "dual")], value="source", show_label=False, container=False, scale=4)
                 gr.HTML('<button type="button" data-preview-fullscreen>放大预览 ⛶</button>', elem_id="preview-fullscreen")
             with gr.Row(elem_id="preview-controls"):
-                previous_page = gr.Button("←", scale=0, min_width=38)
-                preview_page = gr.Number(value=1, minimum=1, precision=0, show_label=False, container=False, scale=0, min_width=50)
+                preview_page = gr.State(1)
                 preview_page_info = gr.Markdown("暂无文档", elem_id="preview-page-info")
-                next_page = gr.Button("→", scale=0, min_width=38)
+                gr.HTML('<div class="reader-fit"><button type="button" data-reader-fit="width">适合宽度</button><button type="button" data-reader-fit="page">整页显示</button></div>', elem_id="reader-fit")
                 preview_zoom = gr.Slider(50, 200, value=100, step=25, label="缩放 %", scale=2, min_width=125)
             preview = gr.HTML(render_preview({}, "source")[0], elem_id="document-preview")
             with gr.Column(elem_id="export-panel", min_width=0):
@@ -1156,12 +1086,101 @@ with gr.Blocks(
                 gr.HTML('<p class="card-caption">设置自动记住；同名文件自动编号。</p>', elem_id="export-note")
 
     # Event handlers
+    def inspect_upload(file):
+        from pdf2zh.pdf_inspection import inspect_pdf,describe
+        if not file: return "上传 PDF 后自动检查文字层；不执行 OCR。",False
+        try: return describe(inspect_pdf(file)),False
+        except Exception: return "无法检测文字层，请检查文件是否完整、加密或可读取。",False
+    file_input.change(inspect_upload,file_input,[scan_info,scan_override],queue=False)
+    def save_glossary(name,text):
+        from pdf2zh.glossary import save,profiles
+        try: count=save(name,text)
+        except ValueError as error: raise gr.Error(str(error)) from None
+        return gr.update(choices=list(profiles()),value=name.strip()), f"已保存 {count} 条术语。"
+    def import_glossary(file):
+        from pdf2zh.glossary import import_file
+        if not file:return gr.update(),"请选择文件。"
+        try: text=import_file(file)
+        except (ValueError,OSError,UnicodeError) as error: raise gr.Error(str(error)) from None
+        return text,"术语已导入，可检查后保存；勾选启用后才会用于翻译。"
+    def load_glossary(name):
+        from pdf2zh.glossary import profiles
+        return name or "",profiles().get(name,"")
+    def glossary_choices():
+        from pdf2zh.glossary import profiles
+        return gr.update(choices=list(profiles()))
+    def glossary_feedback(enabled,text):
+        from pdf2zh.glossary import parse
+        if not enabled:return "术语表未启用，本次按普通方式翻译。"
+        try: count=len(parse(text))
+        except ValueError as error:return "术语格式需要修正："+str(error)
+        return f"已启用 {count} 条术语提示。" if count else "术语表为空，本次会自动跳过，不影响正常翻译。灰色示例仅是格式提示。"
+    glossary_enabled.change(glossary_feedback,[glossary_enabled,glossary_text],glossary_info,queue=False,show_progress="hidden")
+    glossary_text.change(glossary_feedback,[glossary_enabled,glossary_text],glossary_info,queue=False,show_progress="hidden")
+    glossary_save.click(save_glossary,[glossary_name,glossary_text],[glossary_profile,glossary_info],queue=False)
+    glossary_import.upload(import_glossary,glossary_import,[glossary_text,glossary_info],queue=False)
+    glossary_profile.select(load_glossary,glossary_profile,[glossary_name,glossary_text],queue=False)
+    demo.load(glossary_choices,outputs=glossary_profile,queue=False)
+    def refresh_history():
+        from pdf2zh.task_history import choices
+        return gr.update(choices=choices(), value=None)
+    def describe_history(identifier):
+        from pdf2zh.task_history import get
+        import html
+        record = get(identifier)
+        if not record: return "请选择历史任务。"
+        text = f"服务：{record['service']} · {record['from']} → {record['to']} · 耗时 {record.get('elapsed',0)} 秒"
+        if record.get('error'): text += "\n\n" + record['error']
+        return html.escape(text)
+    def open_history(identifier):
+        from pdf2zh.task_history import get
+        record = get(identifier)
+        if not record: raise gr.Error("请先选择历史任务。")
+        docs = record.get('documents', {})
+        if not all(docs.get(k) and Path(docs[k]).is_file() for k in ('mono','dual')):
+            raise gr.Error("结果文件不存在或任务尚未完成，可检查文件位置或重新提交翻译。")
+        return export_result(docs['mono'], docs['dual'], record.get('to','zh'), docs.get('source'))
+    def remove_history(identifier):
+        from pdf2zh.task_history import remove
+        remove(identifier)
+        return refresh_history(), "记录已移除，论文文件保留。"
+    def restore_history_parameters(identifier):
+        from pdf2zh.task_history import get
+        record=get(identifier)
+        if not record: raise gr.Error("请先选择历史任务。")
+        selected=record.get('service')
+        if selected not in enabled_services: raise gr.Error("历史任务使用的服务当前不可用，请手动选择可用服务。")
+        params=record.get('parameters',{})
+        source=record.get('source') or record.get('documents',{}).get('source')
+        source=source if source and Path(source).is_file() else None
+        updates=on_select_service(selected,None)
+        for index,name in enumerate(service_map[selected].envs):
+            if 'MODEL' in name and name in record.get('models',{}): updates[index]['value']=record['models'][name]
+        updates[-1]=gr.update(value=params.get('prompt',''),visible=service_map[selected].CustomPrompt)
+        def saved(name): return gr.update(value=params[name]) if name in params else gr.update()
+        return [gr.update(value='File'),gr.update(value=source,visible=True),gr.update(value='',visible=False),
+                gr.update(value=selected),gr.update(value=record.get('from','English')),gr.update(value=record.get('to','Simplified Chinese')),
+                saved('page_range'),gr.update(value=params.get('page_input',''),visible=params.get('page_range')=='Others'),
+                saved('threads'),saved('skip_subset_fonts'),saved('ignore_cache'),saved('vfont'),saved('use_babeldoc'),
+                gr.update(value=params.get('glossary_enabled',False)),gr.update(value=params.get('glossary_text','')),gr.update(value=False),
+                '已恢复已保存的翻译参数。'+('文档已载入，可检查设置后手动开始翻译。' if source else '原文档不可用，请重新选择 PDF。')+'连接凭据使用本机当前服务设置。',*updates]
+    history_outputs = [output_file_mono, preview, output_file_dual, output_title, preview_documents, preview_kind, preview_page, preview_page_info]
+    retry_targets=[file_type,file_input,link_input,service,lang_from,lang_to,page_range,page_input,threads,skip_subset_fonts,ignore_cache,vfont,use_babeldoc,glossary_enabled,glossary_text,scan_override,history_info,*envs]
+    history_restore.click(restore_history_parameters,history_list,retry_targets,queue=False).then(upload_preview,file_input,[preview,output_file_mono,output_file_dual,output_title,preview_documents,preview_kind,preview_page,preview_page_info],queue=False)
+
+    history_refresh.click(refresh_history, outputs=history_list, queue=False)
+    history_list.change(describe_history, history_list, history_info, queue=False)
+    history_open.click(open_history, history_list, history_outputs, queue=False)
+    history_remove.click(remove_history, history_list, [history_list,history_info], queue=False)
+    demo.load(refresh_history, outputs=history_list, queue=False)
+    def check_service_connection(selected, *values):
+        from pdf2zh.service_check import test_connection
+        return test_connection(service_map[selected], values)
+    connection_test.click(check_service_connection, [service, *envs], connection_status, concurrency_limit=1)
+    service.change(lambda: "服务已更换，可重新测试连接。", outputs=connection_status, queue=False)
     preview_outputs = [preview, preview_page, preview_page_info]
     preview_kind.change(lambda d, k, z: render_preview(d, k, 1, z), [preview_documents, preview_kind, preview_zoom], preview_outputs, queue=False, show_progress="hidden")
-    previous_page.click(lambda d, k, p, z: turn_preview(d, k, p, z, -1), [preview_documents, preview_kind, preview_page, preview_zoom], preview_outputs, queue=False, show_progress="hidden")
-    next_page.click(lambda d, k, p, z: turn_preview(d, k, p, z, 1), [preview_documents, preview_kind, preview_page, preview_zoom], preview_outputs, queue=False, show_progress="hidden")
-    preview_page.submit(render_preview, [preview_documents, preview_kind, preview_page, preview_zoom], preview_outputs, queue=False, show_progress="hidden")
-    preview_zoom.release(render_preview, [preview_documents, preview_kind, preview_page, preview_zoom], preview_outputs, queue=False, show_progress="hidden")
+    preview_zoom.release(None, [preview_zoom], None, js="(z)=>{window.__pdf2zhZoomPreview?.(z)}", queue=False)
     file_input.upload(
         upload_preview,
         inputs=file_input,
@@ -1204,6 +1223,7 @@ with gr.Blocks(
             use_babeldoc,
             recaptcha_response,
             state,
+            glossary_enabled,glossary_text,scan_override,
             *envs,
         ],
         outputs=[
@@ -1215,7 +1235,8 @@ with gr.Blocks(
         ],
         concurrency_limit=None,
         trigger_mode="once",
-    ).then(lambda: None, js="()=>{grecaptcha.reset()}" if flag_demo else "")
+        show_progress="hidden",
+    ).then(lambda: None, js="()=>{grecaptcha.reset()}" if flag_demo else "").then(refresh_history, outputs=history_list, queue=False)
 
     cancellation_btn.click(
         stop_translate_file,

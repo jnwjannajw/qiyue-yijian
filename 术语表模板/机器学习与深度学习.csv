@@ -1,0 +1,41 @@
+﻿source,target
+convolutional neural network,卷积神经网络
+stochastic gradient descent,随机梯度下降
+self-supervised learning,自监督学习
+recurrent neural network,循环神经网络
+computational complexity,计算复杂度
+representation learning,表征学习
+reinforcement learning,强化学习
+unsupervised learning,无监督学习
+supervised learning,监督学习
+feedforward network,前馈网络
+batch normalization,批量归一化
+layer normalization,层归一化
+residual connection,残差连接
+objective function,目标函数
+feature extraction,特征提取
+transfer learning,迁移学习
+machine learning,机器学习
+gradient descent,梯度下降
+backpropagation,反向传播
+neural network,神经网络
+regularization,正则化
+generalization,泛化
+hyperparameter,超参数
+validation set,验证集
+ablation study,消融实验
+deep learning,深度学习
+learning rate,学习率
+loss function,损失函数
+underfitting,欠拟合
+training set,训练集
+weight decay,权重衰减
+overfitting,过拟合
+convergence,收敛
+batch size,批次大小
+mini-batch,小批次
+benchmark,基准
+inference,推理
+test set,测试集
+baseline,基线
+dropout,随机失活

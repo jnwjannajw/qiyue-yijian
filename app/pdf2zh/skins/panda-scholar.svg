@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 190" fill="none">
+ <circle cx="153" cy="91" r="72" fill="#E7EDDC"/>
+ <ellipse cx="151" cy="171" rx="88" ry="9" fill="#82967A" opacity=".22"/>
+ <g stroke="#718A62" stroke-width="3" stroke-linecap="round">
+  <path d="M57 154 65 26m-7 104 8 1m-6-39 9 1m-7-39 9 1M220 153l-8-95m5 58 9-1m-12-28 8-1"/>
+ </g>
+ <g fill="#93AA7D">
+  <path d="M64 49Q39 26 40 44 42 54 64 49Zm1 12Q86 31 90 44 89 56 65 61ZM60 100Q35 82 36 97 43 108 60 100Zm1 13q25-26 28-10-8 13-28 10ZM216 95q24-21 27-6-5 12-27 6Zm-1-15q-20-23-22-8 3 12 22 8Z"/>
+ </g>
+ <g stroke="#384C40" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M108 147q-20 6-11 17 10 9 29-1m49-17q21 5 12 17-9 8-27-1" fill="#384C40"/>
+  <path d="M118 94q-29 23-17 56 42 22 85-1 9-34-21-55Z" fill="#FAF8EF"/>
+  <path d="m128 100 15 25 22-25 15 50q-31 12-62 0Z" fill="#78917C"/>
+  <path d="m143 125-9 27m9-27 10 28" stroke="#4D6C56"/>
+  <circle cx="112" cy="35" r="17" fill="#384C40"/>
+  <circle cx="176" cy="35" r="17" fill="#384C40"/>
+  <path d="M97 63q3-37 46-37t48 37q8 41-46 44-54-1-48-44Z" fill="#FFFCF4"/>
+  <ellipse cx="123" cy="65" rx="11" ry="15" transform="rotate(25 123 65)" fill="#384C40" stroke="none"/>
+  <ellipse cx="166" cy="65" rx="11" ry="15" transform="rotate(-25 166 65)" fill="#384C40" stroke="none"/>
+  <ellipse cx="126" cy="65" rx="3" ry="4" fill="#FFFCF4" stroke="none"/>
+  <ellipse cx="163" cy="65" rx="3" ry="4" fill="#FFFCF4" stroke="none"/>
+  <path d="M138 79q6-5 13 0-1 7-7 7-6-1-6-7Z" fill="#384C40" stroke="none"/>
+  <path d="M144 86v4m-6 1q6 5 12 0" stroke-width="1.8"/>
+  <ellipse cx="110" cy="83" rx="7" ry="3" fill="#D9B39E" stroke="none" opacity=".5"/>
+  <ellipse cx="177" cy="83" rx="7" ry="3" fill="#D9B39E" stroke="none" opacity=".5"/>
+  <path d="M103 118q-14-8-18 4-4 13 18 15m77-20q21-7 22 6-1 13-22 12" fill="#384C40"/>
+  <path d="M108 116h72v38h-72Z" fill="#F5E9CF" stroke="#9A855F"/>
+  <path d="M107 113v43m74-43v43" stroke="#9A855F" stroke-width="6"/>
+  <path d="M116 128h34m-34 8h48m-48 8h28" stroke="#B8AB8E" stroke-width="1.6"/>
+  <path d="m194 93-9 36" stroke="#9A855F" stroke-width="5"/>
+  <path d="m185 129-7 11 7-5 3-5Z" fill="#384C40" stroke-width="1.5"/>
+ </g>
+ <path d="m231 38 2-7 2 7 7 2-7 2-2 7-2-7-7-2Z" fill="#BEA166"/>
+ <path d="M83 161h127m-132 4h138" stroke="#B8B497" stroke-width="2" stroke-linecap="round"/>
+</svg>

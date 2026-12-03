@@ -1,10 +1,14 @@
-# PDF2ZH Desktop
+# 七月译笺 · Qiyue Yijian
+
+<img src="app/pdf2zh/skins/app-icon.png" width="128" alt="七月译笺图标">
+
+**七月AI工具出品的 Windows AI 论文翻译工作台。**
 
 基于 [PDFMathTranslate 1.9.11](https://github.com/Byaidu/PDFMathTranslate) 的非官方 Windows 桌面增强版，用于 PDF 论文翻译、预览与独立导出。
 
 ## 下载与使用
 
-前往 [Releases](https://github.com/jnwjannajw/pdf2zh-desktop/releases) 下载 Windows 64 位便携包，完整解压后双击 `PDF2ZH.exe`。请保留旁边的运行库和资源文件。
+从 [最新 Release](https://github.com/jnwjannajw/qiyue-yijian/releases/latest) 下载 Windows 64 位便携 ZIP 包，完整解压后双击 `七月译笺.exe`。请保留旁边的运行库和资源文件。
 
 运行条件：Windows 10/11 64 位、.NET Framework 4.6.2 或更高版本、[Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。便携包已包含 Python、字体和版面识别模型。如提示 Visual C++ 运行库缺失，可运行包内 `vc_redist.x64.exe`。
 
@@ -16,8 +20,12 @@
 
 ## 桌面功能
 
-- 浅色 / 暗色主题，自动记住偏好。
-- 原文、译文、双语三种预览；翻页、缩放与放大预览。
+- 三套独立皮肤：Hello Kitty 阅读伙伴、航海书房、竹影书斋；均支持浅色 / 暗色。
+- 术语表编辑、命名保存和 CSV/TXT 导入，内置两份公开词表。
+- 任务历史、失败任务参数恢复、同名文档独立保存。
+- PDF 文字层检测与扫描页提示（不执行 OCR）。
+- 数据占用查看、过期临时文件清理及校验迁移。
+- 原文、译文、双语三种预览；连续滚动、阅读位置记忆、缩放与放大预览。
 - 页面图像渲染，改善部分预览组件的中文显示问题。
 - 译文版、双语版分别导出，独立记忆存储位置，同名文件自动编号。
 - 显示文件名、页数、大小和生成时间，可打开文件与所在文件夹。
@@ -57,9 +65,13 @@ powershell -ExecutionPolicy Bypass -File .\source\desktop\build.ps1 -Package
 
 `requirements-runtime.txt` 记录 Python 3.12.9 / Windows x64 下的依赖版本；完整桌面功能请使用上述运行环境构建。
 
+## 项目标识
+
+软件名称：七月译笺。工具签名：七月AI工具。原创星月猫耳阅读少女图标的 SVG、PNG、ICO 文件位于 `app/pdf2zh/skins/`。非官方角色风格皮肤与相关品牌无隶属关系。
+
 ## 数据与隐私
 
-配置、缓存、内部 PDF、日志和浏览器数据存放在 `%LOCALAPPDATA%\PDF2ZHDesktop`。最终导出目录由两种 PDF 分别设置。
+配置、缓存、内部 PDF、日志和浏览器数据存放在 程序旁的 `data` 文件夹，可在程序旁的 `data-directory.txt` 指定其他数据位置（更换前须关闭应用并迁移旧数据）。最终导出目录由两种 PDF 分别设置。
 
 API 密钥保存在本机配置中。不要提交 `.env`、配置文件、数据库、论文或日志。向翻译服务提交 PDF 文本前，请确认文档适合由该服务处理。
 

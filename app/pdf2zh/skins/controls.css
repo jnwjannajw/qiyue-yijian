@@ -1,0 +1,27 @@
+#skin-picker { flex:none !important; min-height:0 !important; }
+.skin-controls { display:flex; gap:10px; align-items:center; justify-content:flex-end; margin:-4px 0 10px; color:var(--app-muted); font-size:12px; flex-wrap:wrap; }
+.skin-controls select { background:var(--app-surface); color:var(--app-text); border:1px solid var(--app-border); border-radius:12px; padding:7px 30px 7px 12px; cursor:pointer; font:inherit; }
+.skin-controls select:focus-visible { outline:2px solid var(--app-accent); outline-offset:3px; }
+@media(max-width:600px) { .skin-controls span { display:none; } }
+
+/* The reader owns the scroll area, including expanded and short-window modes. */
+:root #document-preview { overflow:hidden !important; min-height:160px; }
+:root #document-preview .html-container { height:100% !important; min-height:0; overflow:hidden !important; }
+:root #document-preview .html-container > div,
+:root #document-preview .prose { height:100% !important; min-height:0 !important; overflow:hidden !important; }
+:root #document-preview .pdf-page-stage { display:block; height:100%; min-height:0; overflow:auto !important; overscroll-behavior:contain; scrollbar-gutter:stable; box-sizing:border-box; }
+:root .pdf-continuous-page { display:block; margin:0 auto 22px; padding:0; max-width:none; }
+:root .pdf-continuous-page img { display:block; background:white !important; }
+:root .pdf-continuous-page figcaption { text-align:center; color:var(--app-muted); font:12px/1.6 'Microsoft YaHei UI',sans-serif; margin:8px 0 0; }
+:root #preview-card.preview-expanded { position:fixed !important; inset:12px !important; width:auto !important; height:calc(100vh - 24px) !important; min-height:0 !important; display:flex !important; flex-direction:column; flex-wrap:nowrap !important; overflow:hidden !important; z-index:1000; box-sizing:border-box; }
+:root #preview-card.preview-expanded > :not(#document-preview) { flex-shrink:0 !important; }
+:root #preview-card.preview-expanded #document-preview { flex:1 1 0 !important; height:0 !important; min-height:0 !important; }
+:root #preview-card.preview-expanded #export-panel { display:none !important; }
+
+.reader-fit {display:flex;gap:6px;flex-wrap:wrap;} .reader-fit button {border:1px solid var(--app-border);border-radius:6px;background:var(--app-surface);color:var(--app-text);padding:6px 9px;white-space:nowrap;} .reader-fit button[aria-pressed="true"] {background:var(--app-accent-soft);border-color:var(--app-accent);color:var(--app-accent);}
+
+#task-status-chip {display:flex;flex-direction:column;gap:4px;} #task-status-chip progress {width:100%;height:5px;accent-color:var(--app-primary);} [data-task-clock] {font-size:11px;color:var(--app-muted);}
+.pdf-page-error {display:block;text-align:center;border:1px solid var(--app-border);background:var(--app-surface);color:var(--app-text);padding:10px;cursor:pointer;}
+
+.pdf-continuous-page {position:relative;} .pdf-page-error {position:absolute;top:14px;left:50%;transform:translateX(-50%);z-index:1;}
+

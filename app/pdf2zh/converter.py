@@ -163,6 +163,8 @@ class TranslateConverter(PDFConverterEx):
                 self.translator = translator(lang_in, lang_out, service_model, envs=envs, prompt=prompt, ignore_cache=ignore_cache)
         if not self.translator:
             raise ValueError("Unsupported translation service")
+        if hasattr(prompt,"fingerprint"):
+            self.translator.add_cache_impact_parameters("glossary",prompt.fingerprint)
 
     def receive_layout(self, ltpage: LTPage):
         # 段落

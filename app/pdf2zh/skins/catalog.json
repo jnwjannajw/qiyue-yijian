@@ -1,0 +1,71 @@
+[
+  {
+    "id": "kitty",
+    "name": "Hello Kitty · 阅读伙伴",
+    "css": "kitty.css",
+    "native": {
+      "light": {
+        "background": "#f7f4f3",
+        "surface": "#ffffff",
+        "text": "#5d5360",
+        "button": "#faedf2",
+        "buttonText": "#83284b",
+        "hover": "#f5dce7"
+      },
+      "dark": {
+        "background": "#1b1b22",
+        "surface": "#26252e",
+        "text": "#d2c7d3",
+        "button": "#302d38",
+        "buttonText": "#eee8ef",
+        "hover": "#503448"
+      }
+    }
+  },
+  {
+    "id": "classic",
+    "name": "经典 · 航海书房",
+    "css": "classic.css",
+    "native": {
+      "light": {
+        "background": "#eef3f4",
+        "surface": "#ffffff",
+        "text": "#465d69",
+        "button": "#e8f2f3",
+        "buttonText": "#225b70",
+        "hover": "#d4e6e9"
+      },
+      "dark": {
+        "background": "#101e27",
+        "surface": "#192b36",
+        "text": "#c4d5dd",
+        "button": "#213845",
+        "buttonText": "#e4edf1",
+        "hover": "#294d5c"
+      }
+    }
+  },
+  {
+    "id": "bamboo",
+    "name": "竹影书斋 · 熊猫先生",
+    "css": "bamboo.css",
+    "native": {
+      "light": {
+        "background": "#f4f3eb",
+        "surface": "#fffef9",
+        "text": "#4b604e",
+        "button": "#edf2e5",
+        "buttonText": "#355e42",
+        "hover": "#dce8cf"
+      },
+      "dark": {
+        "background": "#17231d",
+        "surface": "#223229",
+        "text": "#d0dcc8",
+        "button": "#2d4033",
+        "buttonText": "#edf0df",
+        "hover": "#3b5841"
+      }
+    }
+  }
+]

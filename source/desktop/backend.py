@@ -24,6 +24,20 @@ def main():
     args = parser.parse_args()
     data = Path(args.data)
     data.mkdir(parents=True, exist_ok=True)
+    temporary = data / "temp"
+    temporary.mkdir(parents=True, exist_ok=True)
+    os.environ["TEMP"] = os.environ["TMP"] = os.environ["TMPDIR"] = str(temporary)
+    import tempfile
+    tempfile.tempdir = str(temporary)
+    # Keep dependency-created caches inside the portable data directory too.
+    profile = data / "profile"
+    profile.mkdir(parents=True, exist_ok=True)
+    os.environ["USERPROFILE"] = str(profile)
+    os.environ["HOME"] = str(profile)
+    os.environ["LOCALAPPDATA"] = str(profile / "AppData" / "Local")
+    os.environ["APPDATA"] = str(profile / "AppData" / "Roaming")
+    os.environ["XDG_CACHE_HOME"] = str(data / "dependency-cache")
+    os.environ["HF_HOME"] = str(data / "dependency-cache" / "huggingface")
     os.environ["PDF2ZH_DATA_DIR"] = str(data)
     os.environ["PDF2ZH_WORK_DIR"] = str(data / "pdf2zh_files")
     os.environ["PDF2ZH_DESKTOP_SETTINGS"] = str(data / "desktop-settings.json")
@@ -47,6 +61,12 @@ def main():
     os.environ["TIKTOKEN_CACHE_DIR"] = str(const.TIKTOKEN_CACHE_FOLDER)
     from pdf2zh.doclayout import ModelInstance, OnnxModel
     ModelInstance.value = OnnxModel.load_available()
+    if not (data / "glossaries.json").exists():
+        from pdf2zh.glossary import import_file, save
+        for preset in sorted((ROOT / "术语表模板").glob("*.csv")):
+            save(preset.stem, import_file(preset))
+    from pdf2zh.task_history import recover_interrupted
+    recover_interrupted()
     from pdf2zh.gui import demo
     from pdf2zh.workbench import publish_status
     publish_status("ready", "已就绪 · 可以开始翻译")
@@ -59,14 +79,19 @@ def main():
         try:
             demo.launch(server_name="127.0.0.1", server_port=port,
                         inbrowser=False, share=False, prevent_thread_lock=True,
-                        quiet=True, show_error=True)
+                        quiet=True, show_error=True, favicon_path=str(ROOT / "app" / "pdf2zh" / "skins" / "app-icon.png"))
             break
         except OSError:
             if attempt == 4:
                 raise
+    from pdf2zh.workbench import install_preview_routes
+    install_preview_routes(demo.app)
     state = Path(args.state)
     temp = state.with_suffix(".tmp")
-    temp.write_text(json.dumps({"port": port, "pid": os.getpid()}), encoding="utf-8")
+    temp.write_text(json.dumps({"port": port, "pid": os.getpid(), "storage": {
+        "data": str(data), "temporary": tempfile.gettempdir(),
+        "profile": str(Path.home()), "model_cache": str(const.CACHE_FOLDER),
+        "local_app_data": os.environ["LOCALAPPDATA"]}}), encoding="utf-8")
     temp.replace(state)
     threading.Event().wait()
 

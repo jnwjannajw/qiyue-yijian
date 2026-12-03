@@ -22,3 +22,15 @@ desktop-settings.json
 task-status.json
 last-results.json
 source/webview2-sdk/
+
+data/
+data-directory.txt
+
+reading-positions.json
+data-migration.json*
+
+task-history.json
+
+task-history.json
+
+glossaries.json
